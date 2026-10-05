@@ -130,7 +130,7 @@ class ObservationsCfg:
 @configclass
 class FrankaDevEnvCfg(dev_env_cfg.FrankaDevEnvCfg):
     def __post_init__(self):
-        print("\n" + "="*50 + "\n[DEBUG] LOADED dev_ik_rel_vial_lift_top_dow.py\n" + "="*50 + "\n")
+        print("\n" + "="*50 + "\n[DEBUG] LOADED dev_ik_rel_vial_high_res.py\n" + "="*50 + "\n")
         self.observations: ObservationsCfg = ObservationsCfg()
         self.events: EventCfg = EventCfg()
         
@@ -192,6 +192,7 @@ class FrankaDevEnvCfg(dev_env_cfg.FrankaDevEnvCfg):
         )
 
         # Table Camera (224x224 RGB + Depth)
+        #this will change, but lets evaluate first
         self.scene.table_cam = CameraCfg(
             prim_path="{ENV_REGEX_NS}/table_cam",
             update_period=0.0,
@@ -200,9 +201,11 @@ class FrankaDevEnvCfg(dev_env_cfg.FrankaDevEnvCfg):
             data_types=["rgb", "distance_to_image_plane"],
             colorize_semantic_segmentation=True,
             semantic_segmentation_mapping=SEMANTIC_MAPPING,
-            spawn=sim_utils.PinholeCameraCfg(
+            spawn=sim_utils.PinholeCameraCfg(  # make clip 50m eventually 
                 focal_length=24.0, focus_distance=400.0, horizontal_aperture=20.955, clipping_range=(0.01, 5.0)
             ),
+
+            # change to this 0.38512, -0.59303 , -0.59303, 0.38512
             offset=CameraCfg.OffsetCfg(
                 pos=(1.8, 0.0, 0.5), rot=(0.445, -0.54953, -0.54953, 0.445), convention="ros"
             ),

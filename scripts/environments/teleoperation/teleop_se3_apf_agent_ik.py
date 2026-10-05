@@ -9,8 +9,8 @@
 
 from numpy.lib import nanfunctions
 from enum import Enum
-from PIL import ImageSequence
-from six.moves import urllib_robotparser
+# from PIL import ImageSequence
+# from six.moves import urllib_robotparser
 import argparse
 from collections.abc import Callable
 import os
@@ -301,6 +301,7 @@ def main() -> None:
                     robot_state = Status.RISK
                     wall_color = (1.0, 1.0, 0.0, 1.0)
                 else:
+                    
                     robot_state = Status.RECOVERY
                     wall_color = (1.0, 0.0, 0.0, 1.0)
 
@@ -323,18 +324,23 @@ def main() -> None:
 
                 # Match robot state to establish final command
                 command = torch.zeros((7,), device=env.device)
+                grad = joint_vels_t0[0]
+                grad_norm = grad.norm()
+                grad_dir = grad / grad_norm if grad_norm > 1e-6 else torch.zeros_like(grad)
+                
                 match robot_state:
                     case Status.OK:
-                        command = q_dot_des[0]
-                        command_modifier = torch.zeros((7,), device=env.device)
-                    case Status.RISK:
-                        grad = joint_vels_t0[0]
-                        grad_norm = grad.norm()
-                        grad_dir = grad / grad_norm if grad_norm > 1e-6 else torch.zeros_like(grad)
+                        field_influence = 0.1
                         field_nudge = field_influence * grad_dir
                         command_modifier = field_nudge
                         command = q_dot_des[0] + field_nudge
-                        QDOT_MAX = torch.tensor([1.175, 1.175, 1.175, 1.175, 1.610, 2.610, 2.610], device=env.device)
+                        #command_modifier = torch.zeros((7,), device=env.device)
+                    case Status.RISK:
+                        field_influence = 0.2
+                        field_nudge = field_influence * grad_dir
+                        command_modifier = field_nudge
+                        command = q_dot_des[0] + field_nudge
+                        QDOT_MAX = torch.tensor([1.175, 1.175, 1.175, 1.175, 1.610, 1.610, 1.610], device=env.device)
                         command = torch.clamp(command, -QDOT_MAX, QDOT_MAX)
                         #safety_val_t0, joint_vels_t0 = joint_apf.get_joint_vals(joint_pos, command, 0.009)
                         #command = torch.zeros((7,), device=env.device)

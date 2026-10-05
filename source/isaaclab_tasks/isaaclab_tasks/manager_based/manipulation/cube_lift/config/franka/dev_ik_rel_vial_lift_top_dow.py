@@ -243,7 +243,14 @@ class FrankaDevEnvCfg(dev_env_cfg.FrankaDevEnvCfg):
             prim_path="{ENV_REGEX_NS}/Table2",
             init_state=AssetBaseCfg.InitialStateCfg(pos=[0, 0.75, 0], rot=[1.0, 0, 0, 0]),
             #init_state=AssetBaseCfg.InitialStateCfg(pos=[0.5, 0, 0], rot=[0.707, 0, 0, 0.707]),
-            spawn=UsdFileCfg(usd_path=f"{ISAAC_NUCLEUS_DIR}/Props/Mounts/ThorlabsTable/table_instanceable.usd"),
+            spawn=UsdFileCfg(
+                usd_path=f"{ISAAC_NUCLEUS_DIR}/Props/Mounts/ThorlabsTable/table_instanceable.usd",
+                visual_material=sim_utils.PreviewSurfaceCfg(
+                    diffuse_color=(0.02, 0.1, 0.4),  # Normalized RGB for Dark Blue (0.0 to 1.0)
+                    metallic=0.9,                    # High value (0.8-1.0) for metallic appearance
+                    roughness=0.2,                   # Low value (0.1-0.3) for glossy/reflective finish
+                ),
+            ),
             #spawn=UsdFileCfg(usd_path=f"{ISAAC_NUCLEUS_DIR}/Props/Mounts/SeattleLabTable/table_instanceable.usd"),
         )
         self.scene.Table3 = AssetBaseCfg(
