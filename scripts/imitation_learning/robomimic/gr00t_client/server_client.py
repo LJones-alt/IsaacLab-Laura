@@ -350,7 +350,7 @@ class PolicyClient(BasePolicy):
         if message == b"ERROR":
             raise RuntimeError("Server error. Make sure we are running the correct policy server.")
         response = MsgSerializer.from_bytes(message)
-
+        #print(f"[DEBUG] GR00T Response : {response}")
         if isinstance(response, dict) and "error" in response:
             raise RuntimeError(f"Server error: {response['error']}")
         return response

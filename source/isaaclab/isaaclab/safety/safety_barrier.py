@@ -30,13 +30,6 @@ class JP_Mod(nn.Module):
         ).to(self.device)
 
     def forward(self, state):
-        """
-        Args:
-            state (torch.Tensor): Combined input batch [batch_size, 18]
-
-        Returns:
-            torch.Tensor: Safety Value V(state) [batch_size, 1]
-        """
         # unpack variables directly from state tensor
         q     = state[:, :7]       # joint angles
         t     = state[:, 14:15]    # time
@@ -96,11 +89,11 @@ class JP_APF():
     def __init__(self, device,obst):
         self.device=device
         self.obst=obst
-        self.x_min=-0.2
+        self.x_min=-0.25
         self.x_max=0.40
         self.y_min=-0.73
         self.y_max=0.73 
-        self.z_min=0.0 
+        self.z_min=0.0 # dont be repulsed by the floor
         self.z_max=0.9
         self.obst_loc = obst # location of the obstacle in cartesian
         self.model_path = "docs/apf/25_dims_tmax_001.pth"
@@ -112,11 +105,11 @@ class JP_APF():
         self.model.net.eval()
 
     def get_joint_vals(self, q, q_dot, t_val):#-> J_Vals:
-        #]q_dot=q_dot.unsqueeze(0).requires_grad_(True)
+        q_dot=q_dot.requires_grad_(True)
         # for debug
         #q_dot = q_dot[:, :-2]
         #print(f"[DEBUG] q_dot  :{q_dot}")
-        q=q.unsqueeze(0).requires_grad_(True)
+        q=q.requires_grad_(True)
         #q_dot=q_dot.unsqueeze(0).requires_grad_(True)
         #print(f"[DEBUG] q: {q}")
         # build input tensor
@@ -133,7 +126,6 @@ class JP_APF():
         #print(f"[DEBUG] input shape: {input.shape}")
         #print(f"[DEBUG] input: {input}")
         #input=input.unsqueeze(0)
-
         output_min = None
        # outputs = self.model(input)
         #pass into model?
@@ -146,12 +138,8 @@ class JP_APF():
             output_min=outputs
         else :
             output_min= np.minimum(output_min, outputs)
-        
         grads=self._get_grads(q, outputs)
         #vals=J_Vals(outputs)
-
-
-       
         return outputs,grads
 
     def _get_grads(self,q, outputs):

@@ -217,6 +217,8 @@ def main():
                     while is_paused:
                         env.sim.render()
                         continue
+                print(f"joint pos state : {env.unwrapped.scene['robot'].data.joint_pos[:]}")
+                print(f"Actions {actions}")
                 env.step(actions)
 
                 if state_validation_enabled:

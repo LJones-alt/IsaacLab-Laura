@@ -70,36 +70,93 @@ import socket
 import json
 import time
 import numpy as np
+from isaaclab.safety.safety_barrier import JP_APF
+from isaaclab.controllers import DifferentialIKController, DifferentialIKControllerCfg
+import isaaclab.sim as sim_utils
+from enum import Enum
+import sys
 
-def draw_walls(draw_interface, x_min, x_max, y_min, y_max, z_min, z_max):
+class Status(Enum):
+    OK = 0,
+    RISK = 1,
+    RECOVERY = 2
+
+def draw_walls(draw_interface, x_min, x_max, y_min, y_max, z_min, z_max, colour=(1.0, 1.0, 0.0, 1.0)):
     """Draws a wireframe box representing the APF boundaries."""
-    # Define the 8 corners of the box
     corners = [
         [x_min, y_min, z_min], [x_max, y_min, z_min],
         [x_max, y_max, z_min], [x_min, y_max, z_min],
         [x_min, y_min, z_max], [x_max, y_min, z_max],
         [x_max, y_max, z_max], [x_min, y_max, z_max]
     ]
-    
-    # Define the 12 edges (pairs of corner indices)
     edges = [
-        (0, 1), (1, 2), (2, 3), (3, 0), # Bottom square
-        (4, 5), (5, 6), (6, 7), (7, 4), # Top square
-        (0, 4), (1, 5), (2, 6), (3, 7)  # Vertical pillars
+        (0, 1), (1, 2), (2, 3), (3, 0),
+        (4, 5), (5, 6), (6, 7), (7, 4),
+        (0, 4), (1, 5), (2, 6), (3, 7)
     ]
-    
     point_list_1 = []
     point_list_2 = []
     for start, end in edges:
         point_list_1.append(corners[start])
         point_list_2.append(corners[end])
         
-    # Draw lines (Color is RGBA: red)
-    colors = [[1.0, 0.0, 0.0, 1.0]] * len(point_list_1)
+    colors = [colour] * len(point_list_1)
     sizes = [2.0] * len(point_list_1)
-    
     draw_interface.draw_lines(point_list_1, point_list_2, colors, sizes)
 
+def get_desired_vel(env, actions, robot, ik_controller):
+    current_q = robot.data.joint_pos[:, 0:7]
+    hand_body_idx = robot.find_bodies("panda_hand")[0]
+    ee_frame = env.scene["ee_frame"]
+    ee_pos = ee_frame.data.target_pos_w[:, 0, :] - env.scene.env_origins
+    ee_quat = ee_frame.data.target_quat_w[:, 0, :]
+    
+    ee_body_idx = ee_frame.body_physx_index if hasattr(ee_frame, "body_physx_index") else 7
+    jacobian = robot.root_physx_view.get_jacobians()[:, hand_body_idx, :, 0:7]
+    delta_pose = actions[:, 0:6]
+    ik_controller.set_command(delta_pose, ee_pos=ee_pos, ee_quat=ee_quat)
+    q_target = ik_controller.compute(
+        ee_pos=ee_pos,
+        ee_quat=ee_quat,
+        jacobian=jacobian,
+        joint_pos=current_q,
+    )
+
+    dt = env.physics_dt
+    commanded_joint_vel = (q_target - current_q) / dt
+    commanded_joint_vel = torch.where(
+        torch.abs(commanded_joint_vel) < 1e-5,
+        torch.tensor(0.0, device=commanded_joint_vel.device, dtype=commanded_joint_vel.dtype),
+        commanded_joint_vel
+    )
+    QDOT_MAX = torch.tensor([1.175, 1.175, 1.175, 1.175, 1.610, 2.610, 2.610], device=env.device)
+    q_dot_des = torch.clamp(commanded_joint_vel, -QDOT_MAX, QDOT_MAX)
+    
+    return q_dot_des, q_target
+
+def print_live_dashboard(data, first_run=[True]):
+    """Overwrites a fixed multi-line block in the terminal using ANSI escape codes."""
+    lines = [
+        "==================== ROBOT TELEOP & SAFETY DASHBOARD ====================",
+        f" [Teleop Actions]   : {data['action'].detach().cpu().numpy().round(4)}",
+        f" [Desired q]        : {data['q_des'].detach().cpu().numpy().round(4)}",
+        f" [Current q]  : {data['joint_pos'].detach().cpu().numpy().round(4)}",
+        f" [Safety Status]    : {data['status'].name} (Val: {data['safety_val']:.4f})",
+        f" [Desired q_dot]    : {data['q_dot'].detach().cpu().numpy().round(4)}",
+        f" [Joint safety vals] : {data['joint_vals'].detach().cpu().numpy().round(4)}",
+        
+        "========================================================================="
+    ]
+    output = "\n".join(lines)
+    num_lines = len(lines)
+    
+    if not first_run[0]:
+        sys.stdout.write(f"\033[{num_lines}A\033[J")
+    else:
+        first_run[0] = False
+        
+    sys.stdout.write(output + "\n")
+    sys.stdout.flush()
 
 def main() -> None:
     """
@@ -151,12 +208,22 @@ def main() -> None:
     z_min=0.0 
     z_max=0.9
     draw_interface = _debug_draw.acquire_debug_draw_interface()
-    draw_walls(draw_interface, x_min, x_max, y_min, y_max, z_min, z_max )
+    robot_state = Status.OK
+    
 
+    test_obst = [0.0, 0.0, 0.0, 0.0]
+    joint_apf = JP_APF(device=torch.device("cuda:0"), obst=test_obst)
+    joint_apf.model.eval()  
+    draw_interface = _debug_draw.acquire_debug_draw_interface()
+    draw_walls(draw_interface, x_min, x_max, y_min, y_max, z_min, z_max)
 
     # Flags for controlling teleoperation flow
     should_reset_recording_instance = False
     teleoperation_active = True
+
+    H_OK       = 0.01   # safety_val above this -> OK
+    H_REC      = 0.0001    # safety_val below this -> RECOVERY
+    H_EXIT_REC = 0.01 
 
     # Callback handlers
     def reset_recording_instance() -> None:
@@ -269,22 +336,58 @@ def main() -> None:
     teleop_interface.reset()
     prev_gripper_action = None
 
-    
+    ik_cfg = DifferentialIKControllerCfg(
+        command_type="pose", 
+        use_relative_mode=True, 
+        ik_method="dls"
+    )
+    ik_controller = DifferentialIKController(ik_cfg, num_envs=env.num_envs, device=env.device)
 
     print("Teleoperation started. Press 'R' to reset the environment.")
-
+    robot = env.unwrapped.scene["robot"]
     # simulate environment
     while simulation_app.is_running():
         try:
             # run everything in inference mode
-            with torch.inference_mode():
+            with torch.enable_grad():
                 # get device command
                 action = teleop_interface.advance()
-
+                actions = action.repeat(env.num_envs, 1).to(env.device)
+                q_dot_des, q_des = get_desired_vel(env, actions, robot, ik_controller)
+                joint_pos = robot.data.joint_pos[0, 0:7].unsqueeze(0)
+               # print(f"joint pos : {joint_pos}")
+                #print(f"q_doit  {q_dot_des}")
+                safety_val_t0, joint_vels_t0 = joint_apf.get_joint_vals(joint_pos, q_dot_des, 0.009)
+                safety_val = safety_val_t0[0].cpu().squeeze().tolist()
+                # ---------- state classification with hysteresis ----------
+                if robot_state == Status.RECOVERY and safety_val < H_EXIT_REC:
+                    pass                                   # stay in recovery until clearly out
+                elif safety_val >= H_OK:
+                    robot_state = Status.OK
+                elif safety_val >= H_REC:
+                    robot_state = Status.RISK
+                else:
+                    robot_state = Status.RECOVERY
+                wall_color = {Status.OK: (0.,1.,0.,1.), Status.RISK: (1.,1.,0.,1.), Status.RECOVERY: (1.,0.,0.,1.)}[robot_state]
+                draw_interface.clear_lines()
+                draw_walls(draw_interface, x_min, x_max, y_min, y_max, z_min, z_max, colour=wall_color)
                 # Only apply teleop commands when active
+                
+                # Assemble and print dashboard state block
+                dashboard_data = {
+                    "action": actions[0],
+                    "q_des": q_des[0],
+                    "q_dot": q_dot_des[0],
+                    "joint_pos": joint_pos,
+                    "status": robot_state,
+                    "safety_val": safety_val,
+                    "joint_vals": joint_vels_t0[0],
+                    
+                }
+                print_live_dashboard(dashboard_data)
                 if teleoperation_active:
                     # process actions
-                    actions = action.repeat(env.num_envs, 1).to(env.device)
+                    
                     #print(f"Action: {actions}")
                     # if torch.any(torch.abs(actions) > 0.001):
                     #     print(f"Non-zero action commanded: {actions}")
@@ -292,25 +395,25 @@ def main() -> None:
                     policy_obs = obs['policy']
                     # apply actions (relative as intended by the environment)
                     # print(f"gripper actions: {actions[:,-1]}")
-                    ee_pos = policy_obs['eef_pos']      # (N, 3)
-                    ee_quat = policy_obs['eef_quat']    # (N, 4)
-                    print(f"EE Pos: {ee_pos}, EE Quat: {ee_quat}")
-                    object_pos = policy_obs['object_position']
+                    #ee_pos = policy_obs['eef_pos']      # (N, 3)
+                    #ee_quat = policy_obs['eef_quat']    # (N, 4)
+                   # print(f"EE Pos: {ee_pos}, EE Quat: {ee_quat}")
+                    #object_pos = policy_obs['object_position']
 
                     #print(f"EE Pos: {ee_pos}, EE Quat: {ee_quat}, \nOb Pos: {object_pos}")
                     
-                    obj_pos_root = policy_obs["object_position"][0]  # Shape: (3,)
-                    eef_pos_raw = policy_obs["eef_pos"][0]          # Shape: (3,)
+                    ##obj_pos_root = policy_obs["object_position"][0]  # Shape: (3,)
+                    #eef_pos_raw = policy_obs["eef_pos"][0]          # Shape: (3,)
 
                     # Fetch robot base position relative to environment origin for comparison
-                    robot_base_pos_w = env.scene["robot"].data.root_pos_w[0] - env.scene.env_origins[0, 0:3]
+                    #robot_base_pos_w = env.scene["robot"].data.root_pos_w[0] - env.scene.env_origins[0, 0:3]
 
                     # Compute EE position transformed into Robot Root frame
                     # Note: If robot base quaternion isn't rotated (identity), simple subtraction works:
-                    eef_pos_root = eef_pos_raw - robot_base_pos_w
+                    #eef_pos_root = eef_pos_raw - robot_base_pos_w
 
                     # Compute relative vector (Distance between EE fingertip and Object)
-                    rel_delta = obj_pos_root - eef_pos_root
+                   # rel_delta = obj_pos_root - eef_pos_root
 
                     # print("\n" + "=" * 60)
                     # print(f"[DEBUG FRAME CHECK]")

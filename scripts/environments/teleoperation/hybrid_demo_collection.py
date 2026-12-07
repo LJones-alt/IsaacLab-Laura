@@ -64,10 +64,10 @@ from isaaclab.managers import DatasetExportMode
 import isaaclab_tasks  # noqa: F401
 from isaaclab_tasks.utils.parse_cfg import parse_env_cfg
 
-sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))
+# Corrected imports:
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..")))
 from scripts.imitation_learning.robomimic.test_controller import TestController
 from scripts.imitation_learning.robomimic.test_controller_top import TestController as TestControllerTop
-
 
 class RateLimiter:
     """Convenience class for enforcing rates in loops."""
@@ -229,8 +229,14 @@ def run_hybrid_collection(
     teleop_interface = setup_teleop_device(env_cfg, callbacks)
 
     # Reset initial state
+    # carb_settings = {"rtx.reflections.enabled": True}
+    # renderCfg = sim_utils.RenderCfg(
+    #     rendering_mode="balanced",
+    #     carb_settings=carb_settings
+    # )
     env.sim.reset()
     env.reset()
+    
     teleop_interface.reset()
     sm_controller.reset()
 

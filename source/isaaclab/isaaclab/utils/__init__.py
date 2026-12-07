@@ -16,3 +16,5 @@ from .timer import Timer
 from .types import *
 from .version import *
 from .batch_compression import *
+from .geofik import *
+from .geoFIK2 import *

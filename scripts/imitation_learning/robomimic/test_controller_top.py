@@ -11,9 +11,10 @@ class TaskState(Enum):
     GRASP_OBJECT = 3
     LIFT_OBJECT = 4
     MIDPOINT = 5
-    APPROACH_ABOVE_GOAL = 6
-    APPROACH_GOAL = 7
-    UNGRASP_OBJECT = 8
+    MIDPOINT2=6
+    APPROACH_ABOVE_GOAL = 7
+    APPROACH_GOAL = 8
+    UNGRASP_OBJECT = 9
 
 class GripperState:
     """States for the gripper."""
@@ -31,7 +32,8 @@ class TestController:
         self.current_object_pos=torch.tensor([0, 0, 0], device=self.device)
         self.current_ee_pos = torch.tensor([0, 0, 0], device=self.device)
         self.current_ee_rot = torch.tensor([0, 0, 0, 0], device=self.device)
-        self.rest_pos = torch.tensor([0.5206, 0.0096, 0.3751], device=self.device)
+        self.rest_pos = torch.tensor([0.32, 0.2, 0.7], device=self.device)
+        #self.rest_pos = torch.tensor([0.5206, 0.0096, 0.3751], device=self.device) this is outside the field
         self.rest_rot = torch.tensor([[ 0.0,  0.0, 0, 0]], device=self.device)
         self.ee_offset= torch.tensor([0, 0, 0.0], device=self.device)
         self.robot = env.unwrapped.scene["robot"]
@@ -125,28 +127,32 @@ class TestController:
                 self._update_ee_pose()
                 if self.current_ee_pos[0, 2].item() < 0.2:
                     # if below 0.2, then move straight uppwards only
-                    pos = torch.add(self.current_ee_pos, torch.tensor([0, 0, 0.2], device=self.device))
+                    pos = torch.add(self.current_ee_pos, torch.tensor([0, 0.2, 0.6], device=self.device))
                     return pos, self.rest_rot
                 return self.rest_pos, self.rest_rot
             case TaskState.APPROACH_ABOVE_OBJECT:
                 self.gripper_state=GripperState.OPEN
-                position= torch.add(self.object_start_pos, torch.tensor([0, 0, 0.1], device=self.device))
+                position= torch.add(self.object_start_pos, torch.tensor([0, 0, 0.6], device=self.device))
                 return position, self.rest_rot
             case TaskState.APPROACH_OBJECT:
                 self.gripper_state=GripperState.OPEN
                 position= torch.add(self.object_start_pos, self.ee_offset)
-                return position, self.current_ee_rot #self.rest_rot
+                return position, self.rest_rot #self.current_ee_rot #self.rest_rot
             case TaskState.GRASP_OBJECT:
                 self.gripper_state=GripperState.CLOSE
                 position= torch.add(self.object_start_pos, self.ee_offset)
-                return position, self.current_ee_rot #self.rest_rot
+                return position, self.rest_rot#self.current_ee_rot #self.rest_rot
             case TaskState.LIFT_OBJECT:
                 self.gripper_state=GripperState.CLOSE
                 position= torch.add(self.object_start_pos, torch.tensor([0, 0, 0.1], device=self.device))
                 return position, self.current_ee_rot #self.rest_rot
             case TaskState.MIDPOINT:
                 self.gripper_state=GripperState.CLOSE
-                position= torch.add(self.object_start_pos, torch.tensor([0, 0, 0.2], device=self.device))
+                position= torch.add(self.object_start_pos, torch.tensor([0, -0.1, 0.6], device=self.device))
+                return position, self.current_ee_rot #self.rest_rot
+            case TaskState.MIDPOINT2:
+                self.gripper_state=GripperState.CLOSE
+                position= torch.add(self.object_start_pos, torch.tensor([0, -0.3, 0.5], device=self.device))
                 return position, self.current_ee_rot #self.rest_rot
             case TaskState.APPROACH_ABOVE_GOAL:
                 self.gripper_state=GripperState.CLOSE
@@ -155,7 +161,7 @@ class TestController:
             case TaskState.APPROACH_GOAL:
                 self.gripper_state=GripperState.CLOSE
                 position= torch.add(self.object_goal_pos, torch.tensor([0, 0, 0.13], device=self.device))
-                return position, self.current_ee_rot #self.rest_rot
+                return position, self.rest_rot#self.current_ee_rot #self.rest_rot
             case TaskState.UNGRASP_OBJECT:
                 self.gripper_state=GripperState.OPEN
                 position= torch.add(self.object_goal_pos, torch.tensor([0, 0, 0.13], device=self.device))
@@ -250,10 +256,20 @@ class TestController:
                         self.state_timer=self.state_timer_reset
             case TaskState.MIDPOINT:
                 if torch.norm(self.current_ee_pos - desired_pos) < self.threshold and torch.norm(self.current_ee_rot - desired_rot) < self.threshold:
+                    
                     self.state_timer-=1
                     # if below thresold, then move on to new state
                     if self.state_timer<self.state_timer_reset:
-                        print("[TEST_CONTROLLER] MIDPOINT -> APPROACH_ABOVE_GOAL")
+                        print("[TEST_CONTROLLER] MIDPOINT -> MID 2")
+                        self.state = TaskState.MIDPOINT2
+                        self.state_timer=self.state_timer_reset
+                        self._init_task()
+            case TaskState.MIDPOINT2:
+                if torch.norm(self.current_ee_pos - desired_pos) < self.threshold and torch.norm(self.current_ee_rot - desired_rot) < self.threshold:
+                    self.state_timer-=1
+                    # if below thresold, then move on to new state
+                    if self.state_timer<self.state_timer_reset:
+                        print("[TEST_CONTROLLER] MIDPOINT2 -> APPROACH_ABOVE_GOAL")
                         self.state = TaskState.APPROACH_ABOVE_GOAL
                         self.state_timer=self.state_timer_reset
                         self._init_task()
@@ -284,8 +300,12 @@ class TestController:
             case _:
                 print("[TEST_CONTROLLER] UNKNOWN STATE")
                 self.state=TaskState.REST
-        #print(f"[TEST_CONTROLLER] State : {self.state}")
-        #print(f"[TEST_CONTROLLER] DESIRED POSE: {desired_pos}, {desired_rot}")
+
+            ## THIS IS NOT READING ROTATION CORRECTLY 
+        print(f"[TEST_CONTROLLER] State : {self.state}")
+        print(f"[TEST_CONTROLLER] DESIRED POSE: {desired_pos}, ROT :{desired_rot}")
+        print(f"[TEST CONTROLLER] CURRENT POS {self.current_ee_pos}")
+        print(f"[TEST CONTROLLER] CURRENT ROT {self.current_ee_rot}")
         action= self._calc_action(desired_pos, desired_rot)
         return action
                     

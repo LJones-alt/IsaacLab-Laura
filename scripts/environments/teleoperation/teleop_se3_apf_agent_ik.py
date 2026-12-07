@@ -80,8 +80,10 @@ import time
 from isaaclab.utils.forwards_kinematics import ForwardsDynamics
 from isaaclab.safety.safety_barrier import JP_APF
 from isaaclab.controllers import DifferentialIKController, DifferentialIKControllerCfg
+import isaaclab.sim as sim_utils
 
-
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..")))
+from scripts.imitation_learning.robomimic.test_controller_top import TestController as TestControllerTop
 class Status(Enum):
     OK = 0,
     RISK = 1,
@@ -177,6 +179,14 @@ def main() -> None:
             env_cfg.commands.object_pose.resampling_time_range = (1.0e9, 1.0e9)
 
     env = gym.make(args_cli.task, cfg=env_cfg).unwrapped
+    carb_settings = {"rtx.reflections.enabled": True}
+    renderCfg = sim_utils.RenderCfg(
+        rendering_mode="balanced",
+        carb_settings=carb_settings
+    )
+    
+    #env.sim.SimulationCfg(renderer=renderCfg)
+
     ik_cfg = DifferentialIKControllerCfg(
         command_type="pose", 
         use_relative_mode=True, 
@@ -272,10 +282,25 @@ def main() -> None:
     held_q_target = None
     robot = env.unwrapped.scene["robot"]
 
+        # ---------- tunables  ----------
+    H_OK       = 0.01   # safety_val above this -> OK
+    H_REC      = 0.0001    # safety_val below this -> RECOVERY
+    H_EXIT_REC = 0.01   # hysteresis: must climb above this to leave RECOVERY
+    PUSH_RISK  = 0.3     # rad/s push at the RISK/RECOVERY boundary
+    PUSH_MAX   = 0.8     # rad/s push when deep in RECOVERY
+    QDOT_MAX   = torch.tensor([1.175, 1.175, 1.175, 1.175, 1.610, 1.610, 1.610], device=env.device)
+    last_safe_q = robot.data.joint_pos[0, 0:7].clone()
+    dt = env.physics_dt
+    joint_ids, _ = robot.find_joints(["panda_joint.*"])
+    gripper_joint_ids, _ = robot.find_joints(["panda_finger_joint1", "panda_finger_joint2"])
+
+    test_controller=TestControllerTop(env.device, env, 0 )
+
     while simulation_app.is_running():
         try:
             with torch.enable_grad():
                 action = teleop_interface.advance()
+                #action = test_controller.get_action()
                 actions = action.repeat(env.num_envs, 1).to(env.device)
                 teleop_active_input = torch.any(torch.abs(actions[:, 0:6]) > 1e-4)
                 
@@ -294,17 +319,17 @@ def main() -> None:
                 safety_val_t0, joint_vels_t0 = joint_apf.get_joint_vals(joint_pos, q_dot_des, 0.009)
                 safety_val = safety_val_t0[0].cpu().squeeze().tolist()
                 
-                if safety_val >= 0.001:
+                # ---------- state classification with hysteresis ----------
+                if robot_state == Status.RECOVERY and safety_val < H_EXIT_REC:
+                    pass                                   # stay in recovery until clearly out
+                elif safety_val >= H_OK:
                     robot_state = Status.OK
-                    wall_color = (0.0, 1.0, 0.0, 1.0)
-                elif safety_val >= -0.1:
+                elif safety_val >= H_REC:
                     robot_state = Status.RISK
-                    wall_color = (1.0, 1.0, 0.0, 1.0)
                 else:
-                    
                     robot_state = Status.RECOVERY
-                    wall_color = (1.0, 0.0, 0.0, 1.0)
-
+                
+                wall_color = {Status.OK: (0.,1.,0.,1.), Status.RISK: (1.,1.,0.,1.), Status.RECOVERY: (1.,0.,0.,1.)}[robot_state]
                 draw_interface.clear_lines()
                 draw_walls(draw_interface, x_min, x_max, y_min, y_max, z_min, z_max, colour=wall_color)
                 obs_dict = env.observation_manager.compute_group("policy")
@@ -324,31 +349,42 @@ def main() -> None:
 
                 # Match robot state to establish final command
                 command = torch.zeros((7,), device=env.device)
-                grad = joint_vels_t0[0]
+                q_now = robot.data.joint_pos[0, 0:7]
+                qd = q_dot_des[0]
+                grad = joint_vels_t0[0].squeeze(0)    # (1,7) -> (7,)
                 grad_norm = grad.norm()
-                grad_dir = grad / grad_norm if grad_norm > 1e-6 else torch.zeros_like(grad)
-                
-                match robot_state:
-                    case Status.OK:
-                        field_influence = 0.1
-                        field_nudge = field_influence * grad_dir
-                        command_modifier = field_nudge
-                        command = q_dot_des[0] + field_nudge
-                        #command_modifier = torch.zeros((7,), device=env.device)
-                    case Status.RISK:
-                        field_influence = 0.2
-                        field_nudge = field_influence * grad_dir
-                        command_modifier = field_nudge
-                        command = q_dot_des[0] + field_nudge
-                        QDOT_MAX = torch.tensor([1.175, 1.175, 1.175, 1.175, 1.610, 1.610, 1.610], device=env.device)
-                        command = torch.clamp(command, -QDOT_MAX, QDOT_MAX)
-                        #safety_val_t0, joint_vels_t0 = joint_apf.get_joint_vals(joint_pos, command, 0.009)
-                        #command = torch.zeros((7,), device=env.device)
-                    case Status.RECOVERY:
-                        command = torch.zeros((7,), device=env.device)
-                        command_modifier = torch.zeros((7,), device=env.device)
+                #grad_dir = grad / grad_norm if grad_norm > 1e-6 else torch.zeros_like(grad)
+                if grad_norm > 1e-6:
+                    g = grad / grad_norm                   # direction that INCREASES safety_val
+                else:
+                    # gradient vanished: fall back to heading toward the last known-safe config
+                    d = last_safe_q - q_now
+                    g = d / d.norm() if d.norm() > 1e-6 else torch.zeros_like(d)
+                # If currently safe, remember this position
+                if robot_state == Status.OK:
+                    last_safe_q = q_now.clone()
+                severity = torch.clamp((H_OK - torch.as_tensor(safety_val, device=env.device)) / (H_OK - H_REC), 0.0, 1.0)
+                # part of the user's command that heads toward the hazard (<= 0 along g)
+                into    = torch.clamp(torch.dot(qd, g), max=0.0)
+                qd_safe = qd - severity * into * g         # progressively strip it -> slows approach
 
-                # Assemble and print dashboard state block
+                if robot_state == Status.OK:
+                    command = qd
+                else:
+                    # can this be set for each joint rather than a single value ? 
+                    depth = torch.clamp((H_REC - torch.as_tensor(safety_val, device=env.device)) / 0.1, 0.0, 1.0)
+                    push  = PUSH_RISK * severity + (PUSH_MAX - PUSH_RISK) * depth
+                    command = qd_safe + push * g
+                
+                command = torch.clamp(command, -QDOT_MAX, QDOT_MAX)
+                command_modifier = command - qd
+
+
+                # ---------- position target consistent with the command ----------
+                moving = command.norm() > 1e-4
+                if moving or robot_state != Status.OK or held_q_target is None:
+                    held_q_target = (q_now + command * dt).unsqueeze(0)   # re-anchor to where we are
+                q_des = held_q_target.expand(env.num_envs, -1)
                 dashboard_data = {
                     "action": actions[0],
                     "q_des": q_des[0],
@@ -359,27 +395,70 @@ def main() -> None:
                     "command": command,
                     "command_mod" : command_modifier
                 }
-                print_live_dashboard(dashboard_data)
 
-                # Send commands to sim
-                env_actions = torch.zeros((env.num_envs, 8), device=env.device)
-                env_actions[:, 0:7] = command
-                env_actions[:, 7] = actions[:, -1]
-                
-                joint_ids, _ = robot.find_joints(["panda_joint.*"])
+
+                # gripper 
+                gripper_teleop_val = actions[:, -1]
+                gripper_target_pos = torch.where(
+                    gripper_teleop_val > 0.0,
+                    torch.tensor(0.04, device=env.device),
+                    torch.tensor(0.0, device=env.device)
+                ).repeat(env.num_envs, 1)
+                gripper_targets = gripper_target_pos.repeat(1, 2)
+                robot.set_joint_position_target(gripper_targets, joint_ids=gripper_joint_ids)
                 robot.set_joint_position_target(q_des, joint_ids=joint_ids)
-                robot.set_joint_velocity_target(command, joint_ids=joint_ids)
+                robot.set_joint_velocity_target(command.unsqueeze(0).expand(env.num_envs, -1), joint_ids=joint_ids)
                 robot.write_data_to_sim()
+                if robot_state == Status.OK:
+                    last_safe_q = q_now.clone()
+                # match robot_state:
+                #     case Status.OK:
+                #         field_influence = 0.1
+                #         field_nudge = field_influence * grad_dir
+                #         command_modifier = field_nudge
+                #         command = q_dot_des[0] + field_nudge
+                #         #command_modifier = torch.zeros((7,), device=env.device)
+                #     case Status.RISK:
+                #         field_influence = 0.2
+                #         field_nudge = field_influence * grad_dir
+                #         command_modifier = field_nudge
+                #         command = q_dot_des[0] + field_nudge
+                #         QDOT_MAX = torch.tensor([1.175, 1.175, 1.175, 1.175, 1.610, 1.610, 1.610], device=env.device)
+                #         command = torch.clamp(command, -QDOT_MAX, QDOT_MAX)
+                #         #safety_val_t0, joint_vels_t0 = joint_apf.get_joint_vals(joint_pos, command, 0.009)
+                #         #command = torch.zeros((7,), device=env.device)
+                #     case Status.RECOVERY:
+                #         command = torch.zeros((7,), device=env.device)
+                #         command_modifier = torch.zeros((7,), device=env.device)
+                #         q_des = robot.data.joint_pos[:, 0:7].clone() 
+
+               
+
+                # # Send commands to sim
+                # env_actions = torch.zeros((env.num_envs, 8), device=env.device)
+                # env_actions[:, 0:7] = command
+                # env_actions[:, 7] = actions[:, -1]
                 
-                env.sim.step(render=True)
-                env.scene.update(dt=env.physics_dt)
+                # joint_ids, _ = robot.find_joints(["panda_joint.*"])
+                # robot.set_joint_position_target(q_des, joint_ids=joint_ids)
+                # robot.set_joint_velocity_target(command, joint_ids=joint_ids)
+                # robot.write_data_to_sim()
                 
+                #env.sim.step(render=True)
+                #env.scene.update(dt=env.physics_dt)
+
+                
+                obs_dict, _, terminated, truncated, _ = env.step(action)
+                
+                #print_live_dashboard(dashboard_data)
+
                 if args_cli.real_robot:
                     time.sleep(0.02)
                 last_recovery_state = is_in_recovery
 
                 if should_reset_recording_instance:
                     env.reset()
+                    test_controller.reset()
                     should_reset_recording_instance = False
         except Exception as e:
             omni.log.error(f"Error during simulation step: {e}")

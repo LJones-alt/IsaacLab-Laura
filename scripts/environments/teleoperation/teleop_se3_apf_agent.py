@@ -8,6 +8,8 @@
 """Launch Isaac Sim Simulator first."""
 
 
+"""SlowDown METHOD for APF implementation"""
+
 #from source.isaaclab_mimic.isaaclab_mimic.envs import franka_stack_ik_rel_blueprint_mimic_env_cfg
 
 from numpy.lib import nanfunctions
@@ -84,13 +86,45 @@ from isaaclab.utils.forwards_kinematics import ForwardsDynamics
 #from source.isaaclab.isaaclab.managers.scene_entity_cfg import SceneEntityCfg
 from isaaclab.safety.safety_barrier import JP_APF#
 from isaaclab.controllers import DifferentialIKController, DifferentialIKControllerCfg
-
+import sys
+from isaaclab.utils.math import matrix_from_quat, quat_inv
 
 class Status(Enum):
     OK = 0,
     RISK = 1,
     RECOVERY = 2
 
+H_OK       = 0.05   # safety_val above this -> OK
+H_RISK      = 0.01    # safety_val below this -> RECOVERY
+H_EXIT_REC = 0.01   # hysteresis: must climb above this to leave RECOVERY
+H_STOP = 0.0
+K_REC, V_REC_MIN, V_REC_MAX = 5.0, 0.1, 0.5
+
+def jacobian_base_frame(robot, body_name="panda_hand"):
+    """Jacobian of body_name for the 7 arm joints, expressed in the robot base frame, (N, 6, 7).
+    Same convention as the env's DifferentialInverseKinematicsAction."""
+    body_id = robot.find_bodies(body_name)[0][0]
+    jac_idx = body_id - 1 if robot.is_fixed_base else body_id     # fixed base: PhysX omits the root link
+    jac = robot.root_physx_view.get_jacobians()[:, jac_idx, :, 0:7].clone()
+    R = matrix_from_quat(quat_inv(robot.data.root_quat_w))        # world -> base
+    jac[:, :3] = torch.bmm(R, jac[:, :3])
+    jac[:, 3:] = torch.bmm(R, jac[:, 3:])
+    return jac
+
+def equivalent_ik_action(robot, q_target_safe, gripper_cmd, scale=0.5, lambda_val=0.01):
+    """Raw (N, 7) action the env's diff-IK term would need to produce q_target_safe.
+    q_target_safe: (N, 7); gripper_cmd: (N,). Also returns the part of the joint delta
+    that no end-effector command can reproduce."""
+    q_curr = robot.data.joint_pos[:, 0:7]
+    dq = (q_target_safe - q_curr).unsqueeze(-1)                   # (N, 7, 1)
+    J = jacobian_base_frame(robot)                                # (N, 6, 7)
+    Jdq = J @ dq                                                  # [dpos, rotvec] in base frame
+    JJt = J @ J.transpose(1, 2)
+    JJt_inv_Jdq = torch.linalg.solve(JJt, Jdq)
+    e = Jdq + lambda_val**2 * JJt_inv_Jdq                         # undo the DLS damping
+    residual = (dq - J.transpose(1, 2) @ JJt_inv_Jdq).squeeze(-1) # null-space component of dq
+    action = torch.cat([e.squeeze(-1) / scale, gripper_cmd.unsqueeze(-1)], dim=-1)
+    return action, residual
 
 def draw_walls(draw_interface, x_min, x_max, y_min, y_max, z_min, z_max, colour=(1.0, 1.0, 0.0, 1.0)):
     """Draws a wireframe box representing the APF boundaries."""
@@ -122,49 +156,61 @@ def draw_walls(draw_interface, x_min, x_max, y_min, y_max, z_min, z_max, colour=
     draw_interface.draw_lines(point_list_1, point_list_2, colors, sizes)
 
 def get_desired_vel(env, actions, robot, ik_controller):
-    ### need to get the command velocity here
     
     current_q = robot.data.joint_pos[:, 0:7]
     hand_body_idx = robot.find_bodies("panda_hand")[0]
     ee_frame = env.scene["ee_frame"]
     ee_pos = ee_frame.data.target_pos_w[:, 0, :] - env.scene.env_origins
     ee_quat = ee_frame.data.target_quat_w[:, 0, :]
-    print(f"[DEBUG] got robot phyxifo pos {ee_pos} quat {ee_quat}")
-    # 3. Get Jacobian matrix for the EE link (7 arm joints)
-    # Get index of end-effector body frame inside PhysX
+    
     ee_body_idx = ee_frame.body_physx_index if hasattr(ee_frame, "body_physx_index") else 7
     jacobian = robot.root_physx_view.get_jacobians()[:, hand_body_idx, :, 0:7]
-    print(f"[DEBUG] Got jacobian and ee body  :{ee_body_idx}")
-    # 4. Compute target 7-DOF joint positions via standalone IK
-    delta_pose = actions[:, 0:6]  # 6-DOF SE(3) command
-    print(f"[DEBUG] delta pose : {delta_pose}")
+    delta_pose = actions[:, 0:6] *0.5
     ik_controller.set_command(delta_pose, ee_pos=ee_pos, ee_quat=ee_quat)
-    print(f"[DEBUG] Managed to set command")
     q_target = ik_controller.compute(
         ee_pos=ee_pos,
         ee_quat=ee_quat,
         jacobian=jacobian,
         joint_pos=current_q,
     )
-    print(f"[DEBUG] got q target {q_target}")
 
-    # 5. Compute target 7-DOF joint velocities
     dt = env.physics_dt
     commanded_joint_vel = (q_target - current_q) / dt
-    
-    # Filter tiny noise
     commanded_joint_vel = torch.where(
         torch.abs(commanded_joint_vel) < 1e-5,
         torch.tensor(0.0, device=commanded_joint_vel.device, dtype=commanded_joint_vel.dtype),
         commanded_joint_vel
     )
-    
-    # Clamp to Panda joint velocity limits
-    QDOT_MAX = torch.tensor([2.175, 2.175, 2.175, 2.175, 2.610, 2.610, 2.610], device=env.device)
+    QDOT_MAX = torch.tensor([2.175, 2.175, 2.175, 2.175, 2.610, 2.610, 2.610], device=env.device) * 0.25
     q_dot_des = torch.clamp(commanded_joint_vel, -QDOT_MAX, QDOT_MAX)
     
     return q_dot_des, q_target
    # print(f"[DEBUG] Commanded Joint Velocities: {commanded_joint_vel}")    
+
+def print_live_dashboard(data, first_run=[True]):
+    """Overwrites a fixed multi-line block in the terminal using ANSI escape codes."""
+    lines = [
+        "==================== ROBOT TELEOP & SAFETY DASHBOARD ====================",
+        #f" [Teleop Actions]   : {data['action'].detach().cpu().numpy().round(2)}",
+        f" [Safety Status]    : {data['status'].name} (Val: {data['safety_val']:.4f})",
+        f" [Desired q]        : {data['q_des'].detach().cpu().numpy().round(3)}",
+        f" [Current q]  : {data['q_curr'].detach().cpu().numpy().round(3)}",
+        f" [Desired q_dot]    : {data['q_dot'].detach().cpu().numpy().round(3)}",
+        f" [Mod q_dot] : {data['modified_q_dot'].detach().cpu().numpy().round(3)}",
+        f" [velocity scale] : {data['scale']}",
+        f" [gradients]    : {data['grads'].detach().cpu().numpy().round(3)}",
+        "========================================================================="
+    ]
+    output = "\n".join(lines)
+    num_lines = len(lines)
+    
+    if not first_run[0]:
+        sys.stdout.write(f"\033[{num_lines}A\033[J")
+    else:
+        first_run[0] = False
+        
+    sys.stdout.write(output + "\n")
+    sys.stdout.flush()
 
 def main() -> None:
     """
@@ -192,10 +238,6 @@ def main() -> None:
     ik_controller = DifferentialIKController(ik_cfg, num_envs=env.num_envs, device=env.device)
     print(f"[INFO] Made Controller ")
     # get obstacle positions from environment
-    hazards = [
-        Hazard(x=0.2, y=0.2, z=0.2, r=0.15, name='obstacle1'),
-        Hazard(x=-0.2, y=-0.05, z=0.2, r=0.05, name='obstacle2')
-    ]
     # no hazards
     hazards = [
         Hazard(x=0, y=0, z=0, r=0, name='obstacle1')
@@ -209,24 +251,17 @@ def main() -> None:
     z_min=0.0 
     z_max=0.9
 
-    apf_name = "no_obs_top_down"
+    QDOT_MAX = torch.tensor([2.175, 2.175, 2.175, 2.175, 2.610, 2.610, 2.610], device=env.device) * 0.5
     retrain = args_cli.retrain
     # Initialize APF
-    
-    apf = APF(hazards, x_min=x_min, x_max=x_max, y_min=y_min, y_max=y_max, z_min=z_min, z_max=z_max, plot_graph=True, name=apf_name , retrain=retrain)
     test_obst = [0.0, 0.0, 0.0, 0.0]
     joint_apf=JP_APF(device=torch.device("cuda:0"),obst=test_obst)
     joint_apf.model.eval()    
     
-    field_influence = 0.1
+    field_influence = 0.1 # how much the field repels the robot
     robot_state = Status.OK
 
-    # Load the trained model
-    # if os.path.exists(apf.model_path):
-    #     safety_filter.model.load_state_dict(torch.load(apf.model_path))
-    # else:
-    #     omni.log.error(f"APF model not found at {apf.model_path}")
-
+   
     # Initialize debug draw interface and draw walls
     draw_interface = _debug_draw.acquire_debug_draw_interface()
     draw_walls(draw_interface, x_min, x_max, y_min, y_max, z_min, z_max )
@@ -295,59 +330,65 @@ def main() -> None:
     if args_cli.real_robot:
         bridge = BridgeClient()
     prev_gripper_action = None
-    safety_val =0.1
-    is_in_recovery = False
-    last_recovery_state = False
-    held_q_target = None
+    safety_val = 0.1 # init safety in safe state
+    
+    held_q_target = None # hold the last known safe q
     robot = env.unwrapped.scene["robot"]
+
+    joint_ids, _ = robot.find_joints(["panda_joint.*"])
+    gripper_joint_ids, _ = robot.find_joints(["panda_finger_joint1", "panda_finger_joint2"])
+    lim = robot.data.joint_pos_limits[0, :7]       # hard limits, (7, 2)
+    EPS = 0.05                                     # rad of margin from the hard limit
+    lo, hi = lim[:, 0] + EPS, lim[:, 1] - EPS
+    
     # simulate environment
     while simulation_app.is_running():
         try:
             with torch.enable_grad():
                 # get device command
+                
                 action = teleop_interface.advance()
                 actions = action.repeat(env.num_envs, 1).to(env.device)
+                
                 teleop_active_input = torch.any(torch.abs(actions[:, 0:6]) > 1e-4)
                 # use teleop action if active, otherwise 0 action
-                if teleop_active_input:
-                    # process actions
-                    print(f"[DEBUG] Teleop actions  : {action}")
+                if teleop_active_input:# process actions
                     q_dot_des, q_des = get_desired_vel(env, actions, robot, ik_controller)
-                    print(f"[DEBUG] calculated desired q_dot  : {q_dot_des}")
-                    print(f"[DEBUG] calculated q des : {q_des}")
                     held_q_target = q_des
-                else:
+                else:# dont process actions
+                    
                     q_dot_des = torch.zeros((env.num_envs, 7), device=env.device)
                     if held_q_target is None:
                         held_q_target = robot.data.joint_pos[:, 0:7].clone() 
                     q_des = held_q_target
-                    print(f"[DEBUG] No teleop command")
-                    print(f"[DEBUG] passing q_dot as 0  : {q_dot_des}")
-                    print(f"[DEBUG] psssing q des as held_q_target: {q_des}")
-                #for i in range(env.num_envs):
-                #nominal_velocity = actions[i, 0:3]
-                joint_pos = robot.data.joint_pos[0, 0:7]
-                print(f"[INFO] joint positon  {joint_pos}")
-                joint_vels = robot.data.joint_vel[0,0:7]
+
+                # get current joint position and velocity
+                q_curr = robot.data.joint_pos[0, 0:7]
+                q_dot_curr = robot.data.joint_vel[0,0:7]
                 
-                safety_val_t0 , joint_vels_t0=joint_apf.get_joint_vals(joint_pos, q_dot_des, 0.009)
-                safety_val =safety_val_t0[0].cpu().squeeze().tolist()
+                safety_val_des , joint_vels_des=joint_apf.get_joint_vals(q_des, q_dot_des, 0.009)
                 
-                if safety_val >=0.001:
+                safety_val_des =safety_val_des[0].cpu().squeeze().tolist()
+                
+                safety_val_curr, joint_vels_curr = joint_apf.get_joint_vals(q_curr.unsqueeze(0), q_dot_curr.unsqueeze(0), 0.009)
+                safety_val_curr =safety_val_curr[0].cpu().squeeze().tolist()
+                
+                
+                if robot_state == Status.RECOVERY and safety_val_curr < H_EXIT_REC:
+                    pass     
+                elif safety_val_curr >=H_OK:
                     robot_state = Status.OK
-                    wall_color = (0.0, 1.0, 0.0, 1.0)  # Green
-                elif safety_val >= 0:
+                elif safety_val_curr >= H_RISK:
                     robot_state = Status.RISK
-                    wall_color = (1.0, 1.0, 0.0, 1.0)  # Yellow - intervention trigger
                 else:
                     robot_state = Status.RECOVERY
-                    wall_color = (1.0, 0.0, 0.0, 1.0)  # Red
                  #draw box colours
+                wall_color = {Status.OK: (0.,1.,0.,1.), Status.RISK: (1.,1.,0.,1.), Status.RECOVERY: (1.,0.,0.,1.)}[robot_state]
                 draw_interface.clear_lines()
                 draw_walls(draw_interface, x_min, x_max, y_min, y_max, z_min, z_max, colour=wall_color)
-                obs_dict = env.observation_manager.compute_group("policy")
                 
                 # for ros2 bridge : 
+                obs_dict = env.observation_manager.compute_group("policy")
                 eef_pos = obs_dict['eef_pos']      # (N, 3)
                 eef_quat = obs_dict['eef_quat'] 
                 abs_pos = eef_pos + actions[:, 0:3]
@@ -356,16 +397,8 @@ def main() -> None:
                 if args_cli.real_robot:
                     if bridge is not None:
                     # only send new pose every 5
-                
-                #   print(f"Trying to publish...")
-                    # Send absolute pose to bridge
-                    # bridge.publish_command(abs_pose_bridge[0])
-                    # Publish Joint States for MoveIt 2
                         bridge.publish_joints(obs_dict['abs_joint_pos'][0])
-                #  print(f"Published joint states: {obs['abs_joint_pos'][0]}")
-                
-                    # Handle gripper toggling
-                    
+               
                     # print(f"Grippper pos  : {curr_gripper}, left {curr_gripper[0,0]}")
                     # print(f"Gripper action: {actions[0,-1]}")
                     if actions[0,-1] >0:
@@ -380,87 +413,92 @@ def main() -> None:
                             #print(f"DEBUG: Triggering Close Gripper ")
                             bridge.close_gripper()   
                     prev_gripper_action = gripper_action
-
+                scale = 1.0 
+                grad = joint_vels_des[0].flatten() #get the joint contributions
+                grad_norm = grad.norm()
+                grad_dir = grad / grad_norm if grad_norm > 1e-6 else torch.zeros_like(grad)
                 #apply actions
                 match robot_state:
                     case Status.OK:
-                        print(f"[INFO]  Status OK")
-                        # if last_recovery_state:
-                        #     print(f"[SAFETY] Left safety state")
-                        #     buffer_action = torch.tensor([ 0.0, 0.0, 0.0, 0.0, 0.0, -0.0,  0.0], device='cuda:0')
-                        #     joint_ids, _ = robot.find_joints(["panda_joint.*"])
-                        #     robot.set_joint_velocity_target(buffer_action, joint_ids=joint_ids)
-                        #     robot.write_data_to_sim()
-                        #     env.sim.step(render=True)
-                        #     env.scene.update(dt=env.physics_dt)
-                        # else:
-                        command = q_dot_des[0]
-                        #command = torch.zeros((env.num_envs, 7), device=env.device)
-                        # print(f"[INFO] desired motion : {command}")
-                        
-                        #env.step(actions)
+                        modified_q_dot_des = q_dot_des
                     case Status.RISK:
-                        
-                        print(f"[SAFETY] Modifying actions")
-                        #print(f"[SAFETY] safety val : {safety_val}")
-                        grad = joint_vels_t0[0]                      # dV/dq, points toward safer configs
-                        grad_norm = grad.norm()
-                        grad_dir = grad / grad_norm if grad_norm > 1e-6 else torch.zeros_like(grad)
-                        field_nudge = field_influence * grad_dir
-                        # print(f"[SAFETY] desired action : {q_dot_des[0]}")
-                        print(f"[SAFETY] Field nudge : {field_nudge}")
-                        command = q_dot_des[0] + field_nudge
-
-                        joint_ids, _ = robot.find_joints(["panda_joint.*"])
-                        #hold_tensor = torch.full((1, 7), ((1+abs(safety_val))*1000), device=env.device)
-                        #recovery_control = torch.mul(joint_vels_t0[0],hold_tensor )
-                        #print(f"[SAFETY] modifing velocity term: {command}")
-                        #recovery_control = recovery_control + q_dot_des
-                        #robot.set_joint_velocity_target(command, joint_ids=joint_ids)
-                        safety_val_t0 , joint_vels_t0=joint_apf.get_joint_vals(joint_pos, command, 0.009)
-                        print(f"Modified command safety value : {safety_val_t0[0].cpu().squeeze().tolist()}")
-                        command = torch.zeros((env.num_envs, 7), device=env.device)
-                        #print(f"[SAFETY] sending modified velocity control : {command}")
-                        #robot.write_data_to_sim()
-                        #env.sim.step(render=True)
-                        #env.scene.update(dt=env.physics_dt)
+                        if safety_val_des > safety_val_curr:
+                            modified_q_dot_des = q_dot_des
+                        # linear scale to slow down towards error
+                        else : 
+                            scale = min(max((safety_val_des - H_RISK) / (H_OK - H_RISK), 0.0), 1.0)
+                            modified_q_dot_des = q_dot_des * scale
 
                     case Status.RECOVERY:
-                        if not last_recovery_state:
-                            print(f"[Triggering safety Overtake]")
-                        #print(f"[SAFETY] recovery safety val : {safety_val}")
-                        hold_tensor = torch.full((1, 7), (abs(safety_val)*100+0.5), device=env.device)
-                        command = torch.mul(joint_vels_t0[0],hold_tensor )
-                        command = torch.zeros((env.num_envs, 7), device=env.device)
-                        #robot.set_joint_velocity_target(recovery_control, joint_ids=joint_ids)
-                        
+                        depth = max(H_RISK - safety_val_des, 0.0)
+                        v_rec = min(max(K_REC * depth, V_REC_MIN), V_REC_MAX)
+                        tang = q_dot_des[0] - torch.dot(q_dot_des[0], grad_dir) * grad_dir
+                        qd = tang + grad_dir * v_rec
+                        # cap the norm, keeping direction
+                        n = qd.norm()
+                        if n > V_REC_MAX:
+                            qd = qd * (V_REC_MAX / n)
+                        modified_q_dot_des = qd.unsqueeze(0)
+                
+                dt = env.physics_dt
+                
 
-                ## apply action
-                print(f"[INFO] safety val  : {safety_val}")
-                env_actions = torch.zeros((env.num_envs, 8), device=env.device)
-                print(f"[INFO] placeholder env actions {env_actions}")
-                # Assign 7D joint velocity command
-                env_actions[:, 0:7] = command
-                print(f"[INFO] After adding in velocity commands {env_actions}")
-                # Assign 1D gripper action from teleop interface
-                env_actions[:, 7] = actions[:, -1]
-                print(f"[INFO] Sending control command  {env_actions}")
+                modified_q_dot_des = torch.clamp(modified_q_dot_des, -QDOT_MAX, QDOT_MAX)
+                
+                q_target_safe = q_curr.unsqueeze(0) + modified_q_dot_des * dt
+                q_target_safe = torch.clamp(q_target_safe, lo, hi)
+                 
                 # Step environment
                 joint_ids, _ = robot.find_joints(["panda_joint.*"])
-                robot.set_joint_position_target(q_des, joint_ids=joint_ids)
-                robot.set_joint_velocity_target(command, joint_ids=joint_ids)
-                # joint_ids, _ = robot.find_joints(["panda_joint.*"])
-                # robot.set_joint_velocity_target(command, joint_ids=joint_ids)
+                robot.set_joint_position_target(q_target_safe, joint_ids=joint_ids)
+                robot.set_joint_velocity_target(modified_q_dot_des, joint_ids=joint_ids)
+                gripper_teleop_val = actions[:, -1]
+                gripper_target_pos = torch.where(
+                    gripper_teleop_val > 0.0,
+                    torch.tensor(0.04, device=env.device),
+                    torch.tensor(0.0, device=env.device)
+                ).repeat(env.num_envs, 1)
+                gripper_targets = gripper_target_pos.repeat(1, 2)
+                robot.set_joint_position_target(gripper_targets, joint_ids=gripper_joint_ids)
                 robot.write_data_to_sim()
-                applied_torque = robot.data.applied_torque[:, 0:7]
-                print(f"[DIAG] applied torque: {applied_torque}")
+                ik_action, null_res = equivalent_ik_action(robot, q_target_safe, actions[:, -1])
+                
+                debug_data = {
+                    "action": actions[0],
+                    "safety_val" : safety_val_des,
+                    "q_des": q_target_safe,
+                    "q_curr": q_curr,
+                    "q_dot": q_dot_des[0],
+                    "modified_q_dot" : modified_q_dot_des[0],
+                    "scale" : scale,
+                    "grads": joint_vels_des[0],
+                    "status": robot_state,
+                    "ik_action" : ik_action[0],
+                    "null_res" : null_res[0],
+                }        
+                #print_live_dashboard(debug_data)
+                print(
+                "==================== ROBOT TELEOP & SAFETY DASHBOARD ==================== \n",
+                #f" [Teleop Actions]   : {data['action'].detach().cpu().numpy().round(2)}",
+                f" [Safety Status]    : {debug_data['status'].name} (Val: {debug_data['safety_val']:.4f})\n",
+                f" [Desired q]        : {debug_data['q_des'].detach().cpu().numpy().round(3)}\n",
+                f" [Current q]  : {debug_data['q_curr'].detach().cpu().numpy().round(3)}\n",
+                f" [Desired q_dot]    : {debug_data['q_dot'].detach().cpu().numpy().round(3)}\n",
+                f" [Mod q_dot] : {debug_data['modified_q_dot'].detach().cpu().numpy().round(3)}\n",
+                f" [velocity scale] : {debug_data['scale']}\n",
+                f" [gradients]    : {debug_data['grads'].detach().cpu().numpy().round(3)}\n",
+                f" [Equiv. IK action] : {debug_data['ik_action'].detach().cpu().numpy().round(3)}\n",
+                f" [Null residual]    : {debug_data['null_res'].norm():.4f}\n",
+                "=========================================================================\n")
+
+
                 env.sim.step(render=True)
                 env.scene.update(dt=env.physics_dt)
                 
                 if args_cli.real_robot:
                     # only sleep if we are really sending on ROS2
                     time.sleep(0.02)
-                last_recovery_state = is_in_recovery
+              
                 # time.sleep(0.2)
                 # else:
                 #     env.sim.render()

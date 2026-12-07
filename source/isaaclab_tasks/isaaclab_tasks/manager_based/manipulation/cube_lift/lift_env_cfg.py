@@ -146,7 +146,7 @@ class ObservationsCfg():
         joint_vel = ObsTerm(func=mdp.joint_vel_rel)
         object_position = ObsTerm(func=mdp.object_position_in_robot_root_frame)
         #target_object_position = ObsTerm(func=mdp.generated_commands, params={"command_name": "object_pose"})
-        target_object_position = ObsTerm(func=mdp.target_position, params={"object_cfg": SceneEntityCfg("scale")})
+      #  target_object_position = ObsTerm(func=mdp.target_position, params={"object_cfg": SceneEntityCfg("scale")})
         actions = ObsTerm(func=mdp.last_action)
        # object_to_target = ObsTerm(func=mdp.object_near_goal)
         eef_pos = ObsTerm(func=mdp.ee_frame_pos)
@@ -361,7 +361,7 @@ class CubeEnvCfg(ManagerBasedRLEnvCfg):
         # general settings
         
         self.decimation = 2
-        self.episode_length_s = 50
+        self.episode_length_s = 60
         # simulation settings
         self.sim.dt = 0.01  # 100Hz
         self.sim.render_interval = self.decimation

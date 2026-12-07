@@ -135,7 +135,7 @@ class FrankaDevEnvCfg(dev_env_cfg.FrankaDevEnvCfg):
         self.events: EventCfg = EventCfg()
         
         # Evaluation settings
-        self.eval_mode = False
+        self.eval_mode = True
         self.eval_type = None
         self.commands.object_pose.current_pose_visualizer_cfg.markers["frame"].visible = False
         
@@ -145,8 +145,18 @@ class FrankaDevEnvCfg(dev_env_cfg.FrankaDevEnvCfg):
         
         import carb
         from isaacsim.core.utils.carb import set_carb_setting
+        
+        s = carb.settings.get_settings()
+        s.set("/rtx/renderMode", "PathTracing")
+        s.set("/rtx/pathtracing/spp", 16)
+        s.set("/rtx/pathtracing/totalSpp", 16)
+        s.set("/rtx/pathtracing/optixDenoiser/enabled", True)
+        s.set("/rtx/translucency/enabled", True)
+        s.set("/rtx/refraction/enabled", True)
 
-        set_carb_setting(carb.settings.get_settings(), "/rtx/renderMode", "RayTracing")
+        # print("rendermode:", s.get("/rtx/renderMode"))
+        # print("renderMode (your cfg's key):", s.get("/rtx/renderMode"))
+       # set_carb_setting(carb.settings.get_settings(), "/rtx/renderMode", "RayTracing")
         
         SEMANTIC_MAPPING = {
             "class:object": (120, 230, 255, 255),
@@ -174,22 +184,23 @@ class FrankaDevEnvCfg(dev_env_cfg.FrankaDevEnvCfg):
         self.scene.stirplate = glassware.IKAplate(pos=[0.1, 0.0, 0.01])
         self.scene.scale = glassware.scale(pos=[0.15, -0.4, 0.01])
         
-        self.scene.object = RigidObjectCfg(
-            prim_path="{ENV_REGEX_NS}/object",
-            init_state=RigidObjectCfg.InitialStateCfg(pos=[0.2, 0, 0.05], rot=[1, 0, 0, 0]),
-            spawn=UsdFileCfg(
-                usd_path=f"{ISAAC_NUCLEUS_DIR}/Props/Blocks/DexCube/dex_cube_instanceable.usd",
-                scale=(0.8, 0.8, 0.8),
-                rigid_props=RigidBodyPropertiesCfg(
-                    solver_position_iteration_count=16,
-                    solver_velocity_iteration_count=1,
-                    max_angular_velocity=1000.0,
-                    max_linear_velocity=1000.0,
-                    max_depenetration_velocity=5.0,
-                    disable_gravity=False,
-                ),
-            ),
-        )
+        # self.scene.object = RigidObjectCfg(
+        #     prim_path="{ENV_REGEX_NS}/object",
+        #     init_state=RigidObjectCfg.InitialStateCfg(pos=[0.2, 0, 0.05], rot=[1, 0, 0, 0]),
+        #     spawn=UsdFileCfg(
+        #         usd_path=f"{ISAAC_NUCLEUS_DIR}/Props/Blocks/DexCube/dex_cube_instanceable.usd",
+        #         scale=(0.8, 0.8, 0.8),
+        #         rigid_props=RigidBodyPropertiesCfg(
+        #             solver_position_iteration_count=16,
+        #             solver_velocity_iteration_count=1,
+        #             max_angular_velocity=1000.0,
+        #             max_linear_velocity=1000.0,
+        #             max_depenetration_velocity=5.0,
+        #             disable_gravity=False,
+        #         ),
+        #     ),
+        # )
+        self.scene.object = glassware.beaker(pos=[0.2, 0, 0.05], rot=[0, 0, 1, 0],name="object")
 
         # Table Camera (224x224 RGB + Depth)
         #this will change, but lets evaluate first
@@ -226,12 +237,24 @@ class FrankaDevEnvCfg(dev_env_cfg.FrankaDevEnvCfg):
             ),
         )
         
-        self.rerender_on_reset = True
-        self.sim.render_settings = {
-            "rtx/renderMode": "RayTracing",
-            "rtx/hydra/enabled": True,
-        }
-        self.sim.render.antialiasing_mode = "DLAA"
+        # self.rerender_on_reset = True
+        # # In FrankaDevEnvCfg.__post_init__:
+        # self.sim.render_settings["/rtx/renderMode"] = "PathTracing"
+        # self.sim.render_settings["/rtx/pathtracing/spp"] = 1
+        # self.sim.render_settings["/rtx/pathtracing/totalSpp"] = 16
+        # self.sim.render_settings["/rtx/pathtracing/optixDenoiser/enabled"] = True
+        # self.sim.render_settings = {
+        #     #"/rtx/renderMode": "RayTracing",
+        #     "/rtx/renderMode": "PathTracing",
+        #     "/rtx/pathtracing/spp": 1,         # Samples per pixel per frame (keep low for RL speed)
+        #     "/rtx/pathtracing/totalSpp": 4,    # Target accumulation samples
+        #     "/rtx/pathtracing/clampOutput": 1.0,
+        #     "/rtx/translucency/enabled": True,
+        #     "/rtx/refraction/enabled": True,
+        #     "/rtx/post/aa/op": 3,
+        #     "/rtx/hydra/enabled": True,
+        # }
+       # self.sim.render.antialiasing_mode = "DLAA"
         
         # Updated list of image observations in policy observations
         self.image_obs_list = ["table_cam", "wrist_cam", "table_cam_depth", "wrist_cam_depth"]
@@ -265,6 +288,7 @@ class FrankaDevEnvCfg(dev_env_cfg.FrankaDevEnvCfg):
                     "panda_joint7": 0.7547,
                     "panda_finger_joint.*": 0.04,
                 },
+              
             ),
         )
         

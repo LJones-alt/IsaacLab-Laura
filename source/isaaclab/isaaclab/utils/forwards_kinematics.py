@@ -22,7 +22,7 @@ class ForwardsDynamics:
 
     def get_fk_solution(self, joint_angles):
         device = joint_angles.device
-        print(f"got joint angles: {joint_angles}")
+        #print(f"got joint angles: {joint_angles}")
         
         zero = torch.tensor(0.0, device=device)
         pi = torch.tensor(torch.pi, device=device)
@@ -58,7 +58,7 @@ class ForwardsDynamics:
         self.joint_positions = torch.stack(joint_positions)
 
         self.cartsian_ee = T
-        print(f"got T matrix: {T}")
+        #print(f"got T matrix: {T}")
         self.cartesian_ee_7d = self.matrix_to_pose_7d(T)
         return self.cartesian_ee_7d
     
@@ -71,7 +71,7 @@ class ForwardsDynamics:
             if joint_angles is None:
                 raise ValueError("No cached joint positions available. Pass 'joint_angles' to compute FK.")
             self.get_fk_solution(joint_angles)
-        print(f"got joint positions: {self.joint_positions}")
+        #print(f"got joint positions: {self.joint_positions}")
         return self.joint_positions
 
     def matrix_to_pose_7d(self, T):
@@ -120,5 +120,38 @@ class ForwardsDynamics:
         # Standard Isaac Lab [W, X, Y, Z] representation
         quaternion = torch.stack([qw, qx, qy, qz])
         
-        print(f"calculated  EE : {position}, {quaternion}")
+       # print(f"calculated  EE : {position}, {quaternion}")
         return torch.cat([position, quaternion])
+    
+    def get_fk_solution_6d(self, joint_angles):
+        """
+        Computes forward kinematics and returns a 6D pose tensor formatted as: 
+        [X, Y, Z, roll, pitch, yaw]
+        """
+        # Reuse get_fk_solution to calculate the transformation matrix T and joint positions
+        self.get_fk_solution(joint_angles)
+        self.cartesian_ee_6d = self.matrix_to_pose_6d(self.cartsian_ee)
+        return self.cartesian_ee_6d
+
+    def matrix_to_pose_6d(self, T):
+        """
+        Converts a 4x4 homogenous transformation matrix into a 6D pose tensor 
+        formatted as: [X, Y, Z, roll, pitch, yaw] (XYZ intrinsic convention).
+        """
+        # Position extraction matching the physical asset offset used in 7D
+        x_fixed = T[0, 3] - 0.0200
+        y_fixed = T[1, 3] - 0.0200
+        z_fixed = T[2, 3] + 0.0534
+        position = torch.stack([x_fixed, y_fixed, z_fixed])
+        
+        # Extract rotation matrix and convert to Roll, Pitch, Yaw (XYZ Euler convention)
+        R = T[:3, :3]
+        pitch = torch.asin(-torch.clamp(R[2, 0], -1.0, 1.0))
+        roll = torch.atan2(R[2, 1], R[2, 2])
+        yaw = torch.atan2(R[1, 0], R[0, 0])
+        
+        rpy = torch.stack([roll, pitch, yaw])
+        
+        cartesian_ee_6d = torch.cat([position, rpy])
+       # print(f"calculated EE (6D): {cartesian_ee_6d}")
+        return cartesian_ee_6d

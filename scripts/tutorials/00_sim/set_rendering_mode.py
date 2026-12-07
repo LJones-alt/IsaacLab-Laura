@@ -54,14 +54,14 @@ def main():
     )
 
     # Initialize the simulation context with render coofig
-    sim_cfg = sim_utils.SimulationCfg(render=render_cfg)
-    sim = sim_utils.SimulationContext(sim_cfg)
+    # sim_cfg = sim_utils.SimulationCfg(render=render_cfg)
+    # sim = sim_utils.SimulationContext(sim_cfg)
 
     # Pose camera in the hospital lobby area
     sim.set_camera_view([-11, -0.5, 2], [0, 0, 0.5])
 
     # Load hospital scene
-    hospital_usd_path = f"{ISAAC_NUCLEUS_DIR}/Environments/Hospital/hospital.usd"
+    hospital_usd_path = f"/workspace/isaaclab/source/isaaclab_assets/isaaclab_assets/glassware/beaker/beaker_glass.usd"
     cfg = sim_utils.UsdFileCfg(usd_path=hospital_usd_path)
     cfg.func("/Scene", cfg)
 

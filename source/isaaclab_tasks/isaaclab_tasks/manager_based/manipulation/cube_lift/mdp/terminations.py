@@ -99,7 +99,7 @@ def placed(
 
 def object_stacked_upright(env: ManagerBasedRLEnv, robot_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
     upper_object_cfg: SceneEntityCfg = SceneEntityCfg("object"),lower_object_cfg: SceneEntityCfg = SceneEntityCfg("goal"),
-    xy_threshold: float = 0.05, height_threshold: float = 0.1, height_diff: float = 0.05,
+    xy_threshold: float = 0.1, height_threshold: float = 0.15, height_diff: float = 0.05,
     atol=0.0001,
     rtol=0.0001,
     upright_good_deg: float = 30.0, gripper_open_val: torch.Tensor = torch.tensor([0.04]), logging=False) -> torch.Tensor:

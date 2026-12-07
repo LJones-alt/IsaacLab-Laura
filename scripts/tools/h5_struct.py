@@ -25,7 +25,7 @@ def display_hdf5_tree(file_path):
             print("📂 / (Root)")
             
             def visitor(name, obj):
-                depth = name.count('/') + 1
+                # depth = name.count('/') + 1
                 print_hdf5_structure(name, obj, indent=depth)
                 
             h5_file.visititems(visitor)
