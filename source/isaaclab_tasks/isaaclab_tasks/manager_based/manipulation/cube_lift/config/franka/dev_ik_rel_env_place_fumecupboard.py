@@ -167,15 +167,23 @@ class FrankaDevEnvCfg(dev_env_cfg.FrankaDevEnvCfg):
         }
         
         glassware = ChemistryGlassware()
+       
+
         self.scene.table2 = AssetBaseCfg(
             prim_path="{ENV_REGEX_NS}/Table2",
             init_state=AssetBaseCfg.InitialStateCfg(pos=[0, 0.75, 0], rot=[1.0, 0, 0, 0]),
-            spawn=UsdFileCfg(usd_path=f"{ISAAC_NUCLEUS_DIR}/Props/Mounts/ThorlabsTable/table_instanceable.usd"),
+            spawn=UsdFileCfg(
+                usd_path="source/isaaclab_assets/isaaclab_assets/Matterix_assets/infrastructure/table.usd",
+                visual_material=sim_utils.MdlFileCfg(mdl_path="/workspace/isaaclab/source/isaaclab_assets/isaaclab_assets/Metal_Blue_Paint.mdl"),
+            )
         )
         self.scene.Table3 = AssetBaseCfg(
             prim_path="{ENV_REGEX_NS}/Table3",
             init_state=AssetBaseCfg.InitialStateCfg(pos=[0, -0.75, 0], rot=[1.0, 0, 0, 0]),
-            spawn=UsdFileCfg(usd_path=f"{ISAAC_NUCLEUS_DIR}/Props/Mounts/ThorlabsTable/table_instanceable.usd"),
+            spawn=UsdFileCfg(
+                usd_path="source/isaaclab_assets/isaaclab_assets/Matterix_assets/infrastructure/table.usd",
+                visual_material=sim_utils.MdlFileCfg(mdl_path="/workspace/isaaclab/source/isaaclab_assets/isaaclab_assets/Metal_Blue_Paint.mdl"),
+            )
         )
         self.scene.stirplate = glassware.IKAplate(pos=[0.1, 0.0, 0.01]  ) # rot=[0.70711, 0 , 0, -0.70711]
         self.scene.scale = glassware.scale(pos=[0.15, -0.4, 0.01])
@@ -284,21 +292,21 @@ class FrankaDevEnvCfg(dev_env_cfg.FrankaDevEnvCfg):
         marker_cfg.prim_path = "/Visuals/FrameTransformer"
         
         # Relative position controller - for baseline GR00T
-        self.actions.arm_action = DifferentialInverseKinematicsActionCfg(
-            asset_name="robot",
-            joint_names=["panda_joint.*"],
-            body_name="panda_hand",
-            controller=DifferentialIKControllerCfg(command_type="pose", use_relative_mode=True, ik_method="dls"),
-            scale=0.5,
-            body_offset=DifferentialInverseKinematicsActionCfg.OffsetCfg(pos=[0.0, 0.0, 0.0]),
-        )
-        # # quickly replace action with joint action
-        # self.actions.arm_action = mdp.JointPositionActionCfg(
-        #      asset_name="robot", 
-        #      joint_names=["panda_joint.*"], 
-        #      scale=1.0, 
-        #     use_default_offset=False
+        # self.actions.arm_action = DifferentialInverseKinematicsActionCfg(
+        #     asset_name="robot",
+        #     joint_names=["panda_joint.*"],
+        #     body_name="panda_hand",
+        #     controller=DifferentialIKControllerCfg(command_type="pose", use_relative_mode=True, ik_method="dls"),
+        #     scale=0.5,
+        #     body_offset=DifferentialInverseKinematicsActionCfg.OffsetCfg(pos=[0.0, 0.0, 0.0]),
         # )
+        # # quickly replace action with joint action
+        self.actions.arm_action = mdp.JointPositionActionCfg(
+             asset_name="robot", 
+             joint_names=["panda_joint.*"], 
+             scale=1.0, 
+            use_default_offset=False
+        )
         
         self.scene.ee_frame = FrameTransformerCfg(
             prim_path="{ENV_REGEX_NS}/Robot/panda_link0",

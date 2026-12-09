@@ -241,7 +241,7 @@ def rollout(policy, env, success_term, horizon, execution_horizon, task_descript
     printed_once = False
     print(f"[DEBUG] Running for step horizon {horizon}")
        #set up fumehood boundary
-    x_min, x_max = -0.2, 0.40
+    x_min, x_max = -0.25, 0.35
     y_min, y_max = -0.73, 0.73
     z_min, z_max = 0.0, 0.9
     if not args_cli.headless:

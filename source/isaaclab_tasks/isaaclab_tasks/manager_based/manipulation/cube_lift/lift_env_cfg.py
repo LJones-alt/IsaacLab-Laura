@@ -58,14 +58,18 @@ class ObjectTableSceneCfg(InteractiveSceneCfg):
 
    # glassware = RigidObjectCollectionCfg(rigid_objects={"vial" : vial, "flask" : flask})
 
-
-    # Table
+        # Table
     table = AssetBaseCfg(
         prim_path="{ENV_REGEX_NS}/Table",
         init_state=AssetBaseCfg.InitialStateCfg(pos=[0, 0, 0], rot=[1.0, 0, 0, 0]),
         #init_state=AssetBaseCfg.InitialStateCfg(pos=[0.5, 0, 0], rot=[0.707, 0, 0, 0.707]),
-        spawn=UsdFileCfg(usd_path=f"{ISAAC_NUCLEUS_DIR}/Props/Mounts/ThorlabsTable/table_instanceable.usd"),
+        #spawn=UsdFileCfg(usd_path=f"{ISAAC_NUCLEUS_DIR}/Props/Mounts/ThorlabsTable/table_instanceable.usd",)
+        spawn=UsdFileCfg(
+            usd_path="source/isaaclab_assets/isaaclab_assets/Matterix_assets/infrastructure/table.usd",
+            visual_material=sim_utils.MdlFileCfg(mdl_path="/workspace/isaaclab/source/isaaclab_assets/isaaclab_assets/Metal_Blue_Paint.mdl"),
+        )
         #spawn=UsdFileCfg(usd_path=f"{ISAAC_NUCLEUS_DIR}/Props/Mounts/SeattleLabTable/table_instanceable.usd"),
+
     )
     # contact_forces = ContactSensorCfg(
     #     prim_path="/World/envs/env_.*/Table",
